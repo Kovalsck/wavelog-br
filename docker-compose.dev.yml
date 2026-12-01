@@ -1,0 +1,82 @@
+# wavelog-br - development environment
+#
+# Builds the image from the local Dockerfile and bind-mounts the working tree,
+# so changes to PHP, views and assets show up without rebuilding.
+#
+#   docker compose -f docker-compose.dev.yml up -d --build
+#   open http://localhost:8086 and run the installer
+#
+# Installer values:
+#   Database hostname: wavelog-db
+#   Database name / user / password: the WAVELOG_DB_* values below
+#
+# See docs/br/DESENVOLVIMENTO.md for details.
+
+name: wavelog-br
+
+services:
+  wavelog-db:
+    image: mariadb:11.4
+    container_name: wavelog-br-db
+    environment:
+      MARIADB_RANDOM_ROOT_PASSWORD: "yes"
+      MARIADB_DATABASE: ${WAVELOG_DB_NAME:-wavelog}
+      MARIADB_USER: ${WAVELOG_DB_USER:-wavelog}
+      MARIADB_PASSWORD: ${WAVELOG_DB_PASSWORD:-wavelog}
+    volumes:
+      - wavelog-br-dbdata:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  wavelog:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: wavelog-br:dev
+    container_name: wavelog-br-app
+    depends_on:
+      wavelog-db:
+        condition: service_healthy
+    environment:
+      CI_ENV: docker
+      DOCKER_DEVELOPMENT: "true"
+      # Run Apache as the host user so the bind-mounted tree stays writable
+      # and files created by the app belong to you.
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+    # The installer writes config.php and database.php to
+    # application/config/docker/ but does not create that folder.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >-
+        mkdir -p /var/www/html/application/config/docker &&
+        chown "$${PUID:-33}:$${PGID:-33}" /var/www/html/application/config/docker &&
+        exec /usr/local/bin/entrypoint.sh "$$@"
+      - entrypoint
+    command: ["apache2-foreground"]
+    volumes:
+      - ./:/var/www/html
+    ports:
+      - "${WAVELOG_PORT:-8086}:80"
+    restart: unless-stopped
+
+  # Optional database browser: docker compose -f docker-compose.dev.yml --profile tools up -d
+  adminer:
+    image: adminer:5
+    container_name: wavelog-br-adminer
+    profiles: ["tools"]
+    depends_on:
+      - wavelog-db
+    environment:
+      ADMINER_DEFAULT_SERVER: wavelog-db
+    ports:
+      - "${ADMINER_PORT:-8087}:8080"
+    restart: unless-stopped
+
+volumes:
+  wavelog-br-dbdata:
